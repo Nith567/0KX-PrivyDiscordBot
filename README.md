@@ -45,6 +45,9 @@ See the bot in action! Here are some screenshots showcasing the key features:
 - **Market Command** (`/market`) - View top trading pairs and market overview
 
 ### Wallet Management (Base Chain Only)
+
+> **📋 Note:** Privy's server wallet architecture creates separate wallet instances for different chains. To ensure optimal user experience and avoid confusion, we've configured the swap execution feature to work exclusively on Base chain.
+
 - **Create Privy Wallet** (`/privywallet create`) - Generate a non-custodial wallet using Privy's MPC technology (Base chain only)
 - **Check Wallet Info** (`/privywallet info`) - View your wallet details and funding status
 - **Secure Private Key Export** - Private keys are sent via DM for security (never exposed in public chat)
