@@ -20,6 +20,10 @@ import { priceCommand, gasCommand, marketCommand, walletCommand,
          supportedTokensCommand, executeSupportedTokens,
          liquiditySourcesCommand, executeLiquiditySources,
          whaleRolesCommand, executeWhaleRoles } from "./commands/index.js";
+import { serverSetupCommand, executeServerSetup, demoVerifyCommand, executeDemoVerify, verifyStatusCommand, executeVerifyStatus } from "./commands/verification.js";
+import { handleVerificationInteractions } from "./verification-handlers.js";
+import { serverConfigManager } from "./server-config-manager.js";
+import { ChannelPermissionManager } from "./channel-permission-manager.js";
 
 declare var process: any;
 
@@ -36,8 +40,12 @@ if (!APPLICATION_ID) {
   throw new Error("No APPLICATION_ID provided.");
 }
 
-// Create a new client instance
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+// Create a new client instance with basic intents
+const client = new Client({ 
+  intents: [
+    GatewayIntentBits.Guilds
+  ] 
+});
 
 client.once(Events.ClientReady, async (discord) => {
   try {
@@ -57,11 +65,20 @@ client.once(Events.ClientReady, async (discord) => {
         liquidityData,
         swapCommand,
         supportedTokensCommand,
-        liquiditySourcesCommand
+        liquiditySourcesCommand,
+        serverSetupCommand,
+        demoVerifyCommand,
+        verifyStatusCommand
       ],
     });
 
     client.on(Events.InteractionCreate, async (interaction) => {
+      // Handle verification interactions (buttons and select menus)
+      if (interaction.isButton() || interaction.isStringSelectMenu()) {
+        await handleVerificationInteractions(interaction);
+        return;
+      }
+      
       if (!interaction.isChatInputCommand()) {
         console.log(`❌ Interaction is not a command.`);
         return;
@@ -362,6 +379,18 @@ client.once(Events.ClientReady, async (discord) => {
           // Show DEX liquidity sources
           await executeLiquiditySources(interaction);
 
+        } else if (commandName === 'server-setup') {
+          // Server setup for verification system
+          await executeServerSetup(interaction);
+
+        } else if (commandName === 'demo-verify') {
+          // Demo verification for testing
+          await executeDemoVerify(interaction);
+
+        } else if (commandName === 'verify-status') {
+          // Check verification status
+          await executeVerifyStatus(interaction);
+
         } else {
           await interaction.reply('❌ Unknown command!');
         }
@@ -377,6 +406,116 @@ client.once(Events.ClientReady, async (discord) => {
         }
       }
     });
+
+    // Handle when bot is added to a new server
+    client.on(Events.GuildCreate, async (guild) => {
+      try {
+        console.log(`🚀 Bot added to server: ${guild.name} (${guild.id})`);
+        
+        // Initialize server config manager
+        await serverConfigManager.initializeCollections();
+        
+        // Get server owner
+        const owner = await guild.fetchOwner();
+        
+        // Create server configuration
+        await serverConfigManager.createServerConfig(guild.id, guild.name, owner.id, owner.user.username);
+        
+        // Send setup instructions to server owner
+        const setupEmbed = new EmbedBuilder()
+          .setColor(0x00FF00)
+          .setTitle('🎉 Welcome to the Verification Bot!')
+          .setDescription(`Thanks for adding me to **${guild.name}**!`)
+          .addFields(
+            { name: '🏷️ Server Subdomain', value: `\`${guild.name.toLowerCase().replace(/[^a-z0-9]/g, '')}.ens\` (demo minted)`, inline: false },
+            { name: '⚙️ Next Steps', value: 'Use `/server-setup` to configure which channels require verification and which countries can access them.', inline: false },
+            { name: '🔐 User Verification', value: 'Users can verify using `/demo-verify` to select their country and access restricted channels.', inline: false }
+          );
+
+        try {
+          await owner.send({ embeds: [setupEmbed] });
+        } catch (dmError) {
+          console.log('Could not send DM to server owner, probably has DMs disabled');
+          
+          // Try to send to a general channel
+          const generalChannel = guild.channels.cache.find(
+            channel => (channel.name.includes('general') || channel.name.includes('welcome')) && channel.isTextBased()
+          );
+          
+          if (generalChannel && generalChannel.isTextBased()) {
+            await generalChannel.send({ 
+              content: `<@${owner.id}>`, 
+              embeds: [setupEmbed] 
+            });
+          }
+        }
+        
+      } catch (error) {
+        console.error('Error handling guild create:', error);
+      }
+    });
+
+    // Handle when a new member joins the server
+    client.on(Events.GuildMemberAdd, async (member) => {
+      try {
+        console.log(`👋 New member joined ${member.guild.name}: ${member.user.username}`);
+        
+        // Initialize collections
+        await serverConfigManager.initializeCollections();
+        
+        // Check if server has verification configured
+        const serverConfig = await serverConfigManager.getServerConfig(member.guild.id);
+        if (!serverConfig || !serverConfig.setupComplete) {
+          return; // Server not configured yet
+        }
+        
+        // Assign unverified role to new member
+        await ChannelPermissionManager.assignUnverifiedRole(member.guild, member.user.id);
+
+        // Send welcome message in the server
+        const welcomeEmbed = new EmbedBuilder()
+          .setColor(0x0099FF)
+          .setTitle('👋 Welcome to the Server!')
+          .setDescription(`Hey **${member.user.username}**, welcome to **${member.guild.name}**!`)
+          .addFields(
+            { name: '🔐 Verification Required', value: 'To access all channels, please verify your identity using `/demo-verify`', inline: false },
+            { name: '🌍 Country Selection', value: 'Select your country during verification to access region-specific channels', inline: false }
+          );
+
+        // Find a general channel to send welcome message
+        const generalChannel = member.guild.channels.cache.find(
+          channel => (channel.name.includes('general') || channel.name.includes('welcome')) && channel.isTextBased()
+        );
+
+        if (generalChannel && generalChannel.isTextBased()) {
+          await generalChannel.send({ embeds: [welcomeEmbed] });
+        }
+
+        // Send DM with verification instructions
+        const dmEmbed = new EmbedBuilder()
+          .setColor(0x00FF00)
+          .setTitle('🔐 Verify Your Identity')
+          .setDescription(`Welcome to **${member.guild.name}**!`)
+          .addFields(
+            { name: '📋 Verification Steps', value: '1. Use `/demo-verify` in the server\n2. Select your country\n3. Complete demo verification\n4. Access your country-specific channels!', inline: false },
+            { name: '🌍 Available Countries', value: serverConfigManager.getAvailableCountries().map(country => 
+              `${serverConfigManager.getCountryFlag(country)} ${country}`
+            ).join('\n'), inline: false }
+          );
+
+        try {
+          await member.send({ embeds: [dmEmbed] });
+        } catch (dmError) {
+          console.log(`Could not send DM to ${member.user.username}, probably has DMs disabled`);
+        }
+        
+      } catch (error) {
+        console.error('Error handling guild member add:', error);
+      }
+    });
+
+    // Discord permissions will handle channel access restrictions automatically
+
   } catch (error) {
     console.error(error);
   }
